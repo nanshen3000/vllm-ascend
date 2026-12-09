@@ -1477,3 +1477,56 @@
 #       to it and remove this guard. Verify preserved bytes and owner/follower
 #       initialization, including when dummy_weight_value is also set.
 #
+# ** File: platform/patch_mistral4_config.py **
+# ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+#   Targets (vLLM v0.34.0 and the verified main pin):
+#       `vllm.config.model.ModelConfig._verify_quantization`
+#       `vllm_ascend.quantization.utils.maybe_auto_detect_quantization`
+#    Why:
+#       Mistral 4 uses per-tensor FP8 weights, while the current Ascend FP8
+#       path expects DeepSeek-specific block metadata. The exact native format
+#       is unsupported on this backend.
+#    How:
+#       Detect the nested mistral4 text config, intercept upstream FP8
+#       validation, and prevent the Ascend post-config auto-detector from
+#       restoring FP8 before selecting load-time BF16 dequantization.
+#    Related PR:
+#       None. Upstream vLLM does not implement the `mistral4` text model, so
+#       there is no change to track.
+#    Future Plan:
+#       Remove this patch when Ascend supports the checkpoint's exact FP8
+#       weight, activation-scale, MoE, and graph contracts.
+#
+# ** File: worker/patch_mistral4.py **
+# ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+#   Targets (vLLM v0.34.0 and the verified main pin):
+#       `vllm.model_executor.models.mistral4.Mistral4Model.load_weights`
+#       `vllm.model_executor.models.mistral_large_3_eagle.EagleMistralLarge3ForCausalLM.__init__`
+#       `vllm.model_executor.models.mistral_large_3_eagle.EagleMistralLarge3ForCausalLM.load_weights`
+#       `vllm.model_executor.layers.attention.MLAAttention.get_kv_cache_spec` (vLLM v0.34.0)
+#       `vllm.model_executor.layers.attention.MLAAttention.get_kv_cache_config` (vLLM main)
+#    Why:
+#       The checkpoint stores FP8 weights with scalar dense scales and
+#       per-expert scales, which must be paired before loading BF16 modules.
+#       The Mistral-native EAGLE draft has a 256-rank MLA latent, which the
+#       fused KV cache operator does not accept, so its cache is padded to 512.
+#    How:
+#       Strictly pair every FP8 tensor with its inverse scale, dequantize to
+#       BF16, skip activation metadata that is not used by BF16 execution, and
+#       reject incomplete pairs. The same two patches also cover Mistral-native
+#       EAGLE draft checkpoints: detection requires the EAGLE architecture plus
+#       native FP8 params metadata, and the draft loader converts qscale_weight
+#       pairs before Mistral-to-vLLM name remapping. It also sets the two MLA
+#       loader-state fields read by DeepseekV2Model.load_weights (both supported
+#       vLLM versions initialize them with the same values, so this only pins
+#       the validated ones) and exposes the text-embedding helpers of the
+#       multimodal protocol on the draft. The padded draft rank is published as
+#       the KV cache head size through the hook vLLM's cache planner calls:
+#       `get_kv_cache_spec` on vLLM v0.34.0, `get_kv_cache_config` on vLLM main.
+#       DeepSeek EAGLE classes are not patched.
+#    Related PR:
+#       None. Upstream vLLM does not implement the `mistral4` text model, so
+#       there is no change to track.
+#    Future Plan:
+#       Remove this patch with the platform patch when native FP8 is supported.
+#
